@@ -275,14 +275,24 @@ internal sealed unsafe class BudsWatcher
     {
         if (Take is not (TakeState.Ready or TakeState.NoAnswer)) return;
         // ponytail: the first paired pair. A choice between pairs when someone has two.
-        string name = _candidates.Values.First();
+        var (address, name) = _candidates.First();
         _take = TakeState.Asking;
-        // Activating the audio drivers can take a moment; the window's thread does not wait for it.
-        new Thread(() => Log.Write($"{name}: asked over to this PC, {BtAudio.RequestConnect(name)} audio driver(s) took the request"))
-            { IsBackground = true, Name = "earbuds connect" }.Start();
+        RequestAudio(name);
+        // The drivers may take the request and still bring up no classic link (only type 3, LE, was logged on 12-14,
+        // on one PC). Opening the channel makes Windows page the earbuds itself.
+        if (_session is null && _pendingAddress == 0)
+        {
+            _attempt = 0;
+            StartSession(address);
+        }
         SetTimer(_window, TAKE_TIMER, TAKE_TIMEOUT_MS, 0);
         StatusChanged?.Invoke();
     }
+
+    // Activating the audio drivers can take a moment; the window's thread does not wait for it.
+    private static void RequestAudio(string name) =>
+        new Thread(() => Log.Write($"{name}: asked over to this PC, {BtAudio.RequestConnect(name)} audio driver(s) took the request"))
+            { IsBackground = true, Name = "earbuds connect" }.Start();
 
     /// <summary>Resyncs shortly, once the radio has had time to settle.</summary>
     public void ResyncSoon() => SetTimer(_window, RESYNC_TIMER, RESYNC_DELAY_MS, 0);
@@ -386,6 +396,12 @@ internal sealed unsafe class BudsWatcher
             case MSG_OPENED:
                 _sawDisconnected = false;
                 session.OpenedAt = Environment.TickCount64;
+                // The link is up now; the first request may have come too early for the audio drivers.
+                if (_take == TakeState.Asking)
+                {
+                    _take = TakeState.Ready;
+                    RequestAudio(session.Name);
+                }
                 SetStatus(new BudsStatus(session.Name, null, null, null));
                 break;
 
